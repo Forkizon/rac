@@ -9,114 +9,148 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: full
+  # musl cross toolchains from Bootlin (https://toolchains.bootlin.com)
+  BOOTLIN_URL: https://toolchains.bootlin.com/downloads/releases/toolchains
+  BOOTLIN_RELEASE: stable-2025.08-1
 
+# Runs directly on GitHub-hosted runners (no private CI image), so it works the
+# same on the upstream repo and on any fork. The Rust version comes from the
+# rust-toolchain file, which rustup picks up automatically.
 jobs:
   test:
     name: Test Suite
     runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/${{ github.repository }}-ci:df116b0
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.github_token }}
-
     steps:
       - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools openssh-server
+          sudo mkdir -p /run/sshd
+      - name: Install Rust toolchain
+        run: rustup toolchain install || rustup show
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: tzn-rac-default-${{ hashFiles('Cargo.lock') }}
+          key: tzn-rac-default-${{ hashFiles('Cargo.lock', 'rust-toolchain') }}
           restore-keys: |
-            tzn-rac-default
-      - run: git config --global --add safe.directory $PWD
+            tzn-rac-default-
       - run: cargo test -- --nocapture
 
   lint:
     name: Lint
     runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/${{ github.repository }}-ci:df116b0
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.github_token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Install Rust toolchain
+        run: rustup toolchain install || rustup show
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: tzn-rac-default-${{ hashFiles('Cargo.lock') }}
+          key: tzn-rac-default-${{ hashFiles('Cargo.lock', 'rust-toolchain') }}
           restore-keys: |
             tzn-rac-default-
-      - run: git config --global --add safe.directory $PWD
       - run: cargo clippy -- -Wclippy::pedantic
       - run: cargo fmt --check
 
-  build-armv7:
-    name: Build armv7
+  build:
+    name: Build ${{ matrix.arch }}
     runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/${{ github.repository }}-ci:df116b0
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.github_token }}
+    strategy:
+      matrix:
+        include:
+          - arch: armv7
+            target: armv7-unknown-linux-musleabihf
+            bootlin_arch: armv7-eabihf
+            bootlin_sha256: 2f3a34458c3a8b961bd09f89669130fcdc4c1dbc6e31ada720527e4ad3741c11
+            cc: arm-buildroot-linux-musleabihf-gcc
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            bootlin_arch: aarch64
+            bootlin_sha256: defba831ffa1175236f137069333e21ed46d4d19feb5080a90cf248b6fc2cb08
+            cc: aarch64-buildroot-linux-musl-gcc
     steps:
       - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup toolchain install || rustup show
+      - name: Cache cross toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchain
+          key: bootlin-${{ matrix.bootlin_arch }}-${{ env.BOOTLIN_RELEASE }}
+      - name: Download cross toolchain
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          name="${{ matrix.bootlin_arch }}--musl--${BOOTLIN_RELEASE}"
+          curl -fsSL --retry 5 -o "$name.tar.xz" \
+            "$BOOTLIN_URL/${{ matrix.bootlin_arch }}/tarballs/$name.tar.xz"
+          echo "${{ matrix.bootlin_sha256 }}  $name.tar.xz" | sha256sum -c -
+          mkdir -p ~/toolchain
+          tar xf "$name.tar.xz" --strip-components=1 -C ~/toolchain
+          rm "$name.tar.xz"
+      - name: Configure cross compiler
+        run: |
+          cc="$HOME/toolchain/bin/${{ matrix.cc }}"
+          target_env="$(echo '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')"
+          echo "CARGO_TARGET_${target_env}_LINKER=$cc" >> "$GITHUB_ENV"
+          echo "CC_$(echo '${{ matrix.target }}' | tr '-' '_')=$cc" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: tzn-rac-armv7-${{ hashFiles('Cargo.lock') }}
+          key: tzn-rac-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain') }}
           restore-keys: |
-            tzn-rac-armv7
-      - run: git config --global --add safe.directory $PWD
-      - run: cargo build --release --target armv7-unknown-linux-musleabihf
+            tzn-rac-${{ matrix.arch }}-
+      - run: cargo build --release --target ${{ matrix.target }}
       - name: Archive binary
         uses: actions/upload-artifact@v4
         with:
-          name: rac-armv7
-          path: target/armv7-unknown-linux-musleabihf/release/rac
+          name: rac-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/rac
 
-  build-aarch64:
-    name: Build aarch64
+  release:
+    name: Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, lint, build]
     runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/${{ github.repository }}-ci:df116b0
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.github_token }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: tzn-rac-aarch64-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            tzn-rac-aarch64
-      - run: git config --global --add safe.directory $PWD
-      - run: cargo build --release --target aarch64-unknown-linux-musl
-      - name: Archive binary
-        uses: actions/upload-artifact@v4
+          fetch-depth: 0  # full history so the short hash is unique across all objects
+      - name: Compute release version
+        id: version
+        run: echo "tag=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
         with:
-          name: rac-aarch64
-          path: target/aarch64-unknown-linux-musl/release/rac
-
-# TODO Write release step so we can reuse binaries from previous steps to create release
+          path: artifacts
+      - name: Prepare release assets
+        run: |
+          mkdir dist
+          cp artifacts/rac-armv7/rac dist/rac-armv7
+          cp artifacts/rac-aarch64/rac dist/rac-aarch64
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
