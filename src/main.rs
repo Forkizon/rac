@@ -21,6 +21,12 @@ use rac::{
 };
 use tokio::sync::broadcast::{self};
 
+// musl's own allocator (mallocng) is slow and grows RSS under load; the static
+// musl release builds use mimalloc instead. glibc builds keep the system allocator.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
