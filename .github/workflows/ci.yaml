@@ -69,6 +69,8 @@ jobs:
     strategy:
       matrix:
         include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
           - arch: armv7
             target: armv7-unknown-linux-musleabihf
             bootlin_arch: armv7-eabihf
@@ -83,14 +85,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
         run: rustup toolchain install || rustup show
+      - name: Install musl  # amd64 builds natively with musl-gcc, no cross toolchain
+        if: matrix.arch == 'amd64'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Cache cross toolchain
         id: cache-toolchain
+        if: matrix.bootlin_arch
         uses: actions/cache@v4
         with:
           path: ~/toolchain
           key: bootlin-${{ matrix.bootlin_arch }}-${{ env.BOOTLIN_RELEASE }}
       - name: Download cross toolchain
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        if: matrix.bootlin_arch && steps.cache-toolchain.outputs.cache-hit != 'true'
         run: |
           name="${{ matrix.bootlin_arch }}--musl--${BOOTLIN_RELEASE}"
           curl -fsSL --retry 5 -o "$name.tar.xz" \
@@ -100,6 +106,7 @@ jobs:
           tar xf "$name.tar.xz" --strip-components=1 -C ~/toolchain
           rm "$name.tar.xz"
       - name: Configure cross compiler
+        if: matrix.bootlin_arch
         run: |
           cc="$HOME/toolchain/bin/${{ matrix.cc }}"
           target_env="$(echo '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')"
@@ -142,6 +149,7 @@ jobs:
       - name: Prepare release assets
         run: |
           mkdir dist
+          cp artifacts/rac-amd64/rac dist/rac-amd64
           cp artifacts/rac-armv7/rac dist/rac-armv7
           cp artifacts/rac-aarch64/rac dist/rac-aarch64
       - name: Create GitHub release
