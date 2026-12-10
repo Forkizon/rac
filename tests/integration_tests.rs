@@ -395,6 +395,14 @@ async fn setup(
         .unwrap()
         .keep();
 
+    // Each test gets its own device key. The default path (./device-key.sec) is shared by
+    // all tests running in parallel, and concurrent read_or_create calls race on creating it.
+    let key_dir = tempfile::Builder::new()
+        .prefix("rac-device-key")
+        .tempdir()
+        .unwrap()
+        .keep();
+    rac_config.device.ssh_private_key_path = key_dir.join("device-key.sec");
     rac_config.device.local_tuf_repo_path = tmp_dir;
 
     (rac_config, ras_state, director_state)
@@ -734,8 +742,10 @@ async fn test_spawned_sshd() {
     local_session_handler.config_dir = "./rac-test".into();
     local_session_handler.strict_mode = false;
 
-    // On CI we run as root, so set user to a normal user and set permissions in config dir
-    let user = if std::env::var("CI").ok().unwrap_or_default() == "true" {
+    // When running as root (e.g. inside the CI container), log in as the unprivileged "ci"
+    // user and hand it the config dir. Otherwise (local runs, GitHub-hosted runners) use the
+    // current user. Decide on the actual uid: CI=true does not imply root or a "ci" user.
+    let user = if nix::unistd::Uid::effective().is_root() {
         if let Err(err) = std::fs::create_dir("./rac-test") {
             debug!("could not create config_dir: {}", err);
         }
